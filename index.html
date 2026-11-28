@@ -1884,7 +1884,7 @@
   </div>
 
   <script>
-    const API_URL = "https://script.google.com/macros/s/AKfycbwd4_0gMi8RShViny8vp_UHZon8CVoowOoPmBgJJByu210eT_ua5ftvhHvcITWjB3xN/exec";
+    const API_URL = "https://script.google.com/macros/s/AKfycbypSxatyD6-pVBHDLipR9MTA5WUNb6Dqdgz-IVoZdrY-Sid1BilWS1q3ZH7h6JYGgbP/exec";
     const FALLBACK_AVATAR = "data:image/svg+xml;utf8," + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150" viewBox="0 0 150 150">' +
       '<rect width="150" height="150" fill="#1e293b"/>' +
@@ -1899,8 +1899,12 @@
     var targetNewEmail = "";
     var avatarCache = {};
 
+    function hasBackendUrl() {
+      return Boolean(API_URL && API_URL.trim() && API_URL !== "YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL_HERE");
+    }
+
     function ensureApiConfigured() {
-      if (!API_URL || API_URL === "YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL_HERE") {
+      if (!hasBackendUrl()) {
         throw new Error("Please set your Google Apps Script Web App URL in API_URL.");
       }
     }
@@ -2751,12 +2755,17 @@
 
     function applyAvatarUrlToDom(userId, url) {
       var targetId = String(userId || "").trim();
-      if (!targetId || !url) return;
-      avatarCache[targetId] = url;
+      if (!targetId) return;
+      var safeUrl = url || FALLBACK_AVATAR;
+      avatarCache[targetId] = safeUrl;
       var elements = document.querySelectorAll(".roblox-avatar");
       elements.forEach(function(el) {
         if (String(el.getAttribute("data-userid") || "").trim() === targetId) {
-          el.src = url;
+          el.onerror = function() {
+            this.onerror = null;
+            this.src = FALLBACK_AVATAR;
+          };
+          el.src = safeUrl;
         }
       });
     }
@@ -2766,6 +2775,10 @@
       var missingIds = [];
 
       elements.forEach(function(el) {
+        el.onerror = function() {
+          this.onerror = null;
+          this.src = FALLBACK_AVATAR;
+        };
         if (!el.getAttribute("src")) {
           el.src = FALLBACK_AVATAR;
         }
@@ -2784,35 +2797,45 @@
         return;
       }
 
-      var resolvedViaBackend = false;
-      if (API_URL && API_URL !== "YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL_HERE") {
+      var resolvedIds = {};
+      if (hasBackendUrl()) {
         try {
           const proxyRes = await callBackendGET("getRobloxHeadshots", { userIds: missingIds.join(",") });
           if (proxyRes && proxyRes.success && proxyRes.avatars) {
             Object.keys(proxyRes.avatars).forEach(function(uidKey) {
-              applyAvatarUrlToDom(uidKey, proxyRes.avatars[uidKey]);
+              if (proxyRes.avatars[uidKey]) {
+                applyAvatarUrlToDom(uidKey, proxyRes.avatars[uidKey]);
+                resolvedIds[String(uidKey)] = true;
+              }
             });
-            resolvedViaBackend = true;
           }
         } catch (e) {}
       }
 
-      if (!resolvedViaBackend) {
+      var stillMissing = missingIds.filter(function(id) { return !resolvedIds[id]; });
+      if (stillMissing.length > 0) {
         try {
           const response = await fetch(
             "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" +
-            missingIds.join(",") + "&size=150x150&format=Png&isCircular=true"
+            stillMissing.join(",") + "&size=150x150&format=Png&isCircular=true"
           );
           const data = await response.json();
           if (data && data.data) {
             data.data.forEach(function(item) {
               if (item && item.targetId && item.imageUrl) {
                 applyAvatarUrlToDom(item.targetId, item.imageUrl);
+                resolvedIds[String(item.targetId)] = true;
               }
             });
           }
         } catch (e) {}
       }
+
+      missingIds.forEach(function(id) {
+        if (!resolvedIds[id]) {
+          applyAvatarUrlToDom(id, FALLBACK_AVATAR);
+        }
+      });
 
       if (typeof callback === "function") callback();
     }
@@ -3001,6 +3024,8 @@
           switchView("viewVerify");
           if (res.warning) {
             showAlert(res.warning, "info");
+          } else {
+            showToast("Verification code sent to " + currentEmail, "success");
           }
         } else {
           showAlert(res.message || "Registration failed.");
@@ -3205,7 +3230,10 @@
 
     async function setupDashboard(user) {
       var headshotEls = document.querySelectorAll(".roblox-avatar");
-      headshotEls.forEach(el => el.setAttribute("data-userid", user.robloxUserId));
+      headshotEls.forEach(el => {
+        el.setAttribute("data-userid", user.robloxUserId);
+        if (!el.getAttribute("src")) el.src = FALLBACK_AVATAR;
+      });
 
       document.getElementById("menuRobloxName").innerText = user.robloxUsername;
       document.getElementById("menuEmail").innerText = user.email;
